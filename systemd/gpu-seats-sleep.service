@@ -1,0 +1,15 @@
+[Unit]
+Description=Stop GPU seat services before suspend, restart them after resume
+Before=sleep.target
+Documentation=file:///usr/local/sbin/gpu-seats-sleep.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/gpu-seats-sleep.sh stop
+ExecStop=/usr/local/sbin/gpu-seats-sleep.sh start
+TimeoutStartSec=600
+TimeoutStopSec=600
+
+[Install]
+WantedBy=sleep.target

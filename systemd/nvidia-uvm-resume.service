@@ -1,0 +1,67 @@
+# nvidia-uvm-resume.service
+# Resume-side trigger for the NVIDIA bug 5352485 workaround.
+#
+# Why this unit exists (diagnosed 2026-12-15, the first live suspend test):
+# the suspend-side units (gpu-seats-sleep.service,
+# nvidia-uvm-suspend.service) carry their resume work in ExecStop
+# and are pulled in by sleep.target (WantedBy=sleep.target,
+# RemainAfterExit=yes). On the 2026-12-15 supervised suspend they
+# fired correctly on the way in, but their ExecStop passes never
+# fired on the way out: the journal shows sleep.target itself was
+# stopped on resume ("Stopped target sleep.target"), yet no stop
+# jobs were ever issued for the two member units, which were still
+# active minutes later. Root cause: sleep.target is
+# StopWhenUnneeded=yes, so it is cleaned up once
+# systemd-suspend.service (the only unit that Requires it)
+# finishes; but per systemd.unit(5), systemd does not stop units
+# by default, and stopping a target does not cascade stop jobs to
+# the units it Wants. A member unit is only auto-stopped if it
+# itself carries StopWhenUnneeded=yes. Ours do not, by design
+# (they must stay armed across the whole sleep).
+#
+# The fix mirrors the vendor's own working shape in the same
+# journal: nvidia-resume.service is WantedBy=systemd-suspend.service
+# with After=systemd-suspend.service. Its start job is created when
+# the suspend transaction pulls it in, but cannot run until
+# systemd-suspend.service's start job completes -- and that only
+# completes after resume, because systemd-sleep blocks in the
+# kernel while the machine is asleep. So a start-side ExecStart,
+# ordered After the suspend services, is the reliable resume
+# trigger. This unit applies that shape to the UVM reload.
+#
+# Ordering:
+#   After= the four sleep services: runnable only once the sleep
+#       operation itself has completed (i.e. after resume).
+#   After=nvidia-resume.service: the vendor's own resume actions
+#       (video-memory restore via the /proc interface) complete
+#       before the UVM module comes back. This also matches the
+#       order that worked in the manual recovery that followed (vendor
+#       resume fired at wake; the reload ran after).
+#   WantedBy= the same sleep services the vendor resume unit uses,
+#       plus systemd-hybrid-sleep.service so every flavour the
+#       suspend side covers (it arms on sleep.target, which all
+#       flavours pull in) has a matching resume trigger.
+#
+# The suspend-side unit's ExecStop reload remains in place as an
+# inert fallback: the reload script is state-driven and
+# idempotent (already loaded -> nothing to do), so a late stop of
+# the suspend-side unit can never double-apply anything.
+#
+# Install: /etc/systemd/system/nvidia-uvm-resume.service
+# Script:  /usr/local/sbin/nvidia-uvm-suspend.sh (shared with the
+#          suspend-side unit; this unit only calls its reload verb)
+[Unit]
+Description=Reload NVIDIA UVM module after resume (bug 5352485 workaround, resume trigger)
+After=systemd-suspend.service systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service nvidia-resume.service
+Documentation=file:///usr/local/sbin/nvidia-uvm-suspend.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nvidia-uvm-suspend.sh reload
+TimeoutStartSec=120
+
+[Install]
+WantedBy=systemd-suspend.service
+WantedBy=systemd-hibernate.service
+WantedBy=systemd-hybrid-sleep.service
+WantedBy=systemd-suspend-then-hibernate.service

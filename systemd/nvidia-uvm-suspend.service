@@ -1,0 +1,50 @@
+# nvidia-uvm-suspend.service
+# Workaround for NVIDIA bug 5352485 (kernel BUG, list_add corruption
+# in uvm_suspend, reproduced on this box 2026-12-12, 2026-12-14,
+# 2026-12-15): take the nvidia_uvm module out of the kernel before
+# suspend starts, put it back after resume.
+#
+# Ordering, and why each line exists:
+#   After=gpu-seats-sleep.service
+#       The GPU-service stop hook must finish first, so no GPU
+#       process still holds the UVM device when the unload runs.
+#       (On the stop/resume side, systemd reverses start ordering,
+#       so this unit's ExecStop -- the reload -- runs BEFORE the
+#       hook's ExecStop restarts them. That is what we want:
+#       services come back to a loaded UVM module.)
+#   Before=nvidia-suspend.service
+#       One reproduction's fault arrived through the vendor helper's
+#       power-state write, and the journal shows the helper started
+#       in parallel with the GPU-service hook, not after it. The unload
+#       must be complete before the helper starts.
+#   Before=systemd-suspend.service sleep.target
+#       Same guarantee against the kernel PM suspend path.
+#   WantedBy=sleep.target
+#       Same activation shape as the existing GPU-service hook: pulled in
+#       by every sleep flavour (suspend, hibernate, hybrid).
+#
+# Install: /etc/systemd/system/nvidia-uvm-suspend.service
+# Script:  /usr/local/sbin/nvidia-uvm-suspend.sh
+[Unit]
+Description=Unload NVIDIA UVM module before suspend, reload after resume (bug 5352485 workaround)
+After=gpu-seats-sleep.service
+Before=sleep.target nvidia-suspend.service systemd-suspend.service
+Documentation=file:///usr/local/sbin/nvidia-uvm-suspend.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/nvidia-uvm-suspend.sh unload
+ExecStop=/usr/local/sbin/nvidia-uvm-suspend.sh reload
+# TimeoutStartSec raised 120 -> 600 on 2026-12-15 (suspend wedge
+# fix): the unload path now enforces the holder drain (stopping a
+# holder's unit can take that unit's full TimeoutStopSec) and the
+# start budget must cover the worst case instead of killing the
+# gate mid-enforcement. Matches the GPU-service hook's 600s budget. If the
+# budget is ever exceeded the start job fails, which under the hard
+# gate aborts the suspend: the safe direction.
+TimeoutStartSec=600
+TimeoutStopSec=120
+
+[Install]
+WantedBy=sleep.target

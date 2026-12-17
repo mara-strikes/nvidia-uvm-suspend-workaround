@@ -1,0 +1,63 @@
+# gpu-seats-resume.service
+# Resume-side trigger for the GPU seat hook (gpu-seats-sleep.sh).
+#
+# Why this unit exists: see nvidia-uvm-resume.service for the full
+# diagnosis. In short, the seat hook's resume pass lives in the
+# ExecStop of gpu-seats-sleep.service, and nothing in the resume
+# path ever stops that unit, so on the 2026-12-15 supervised
+# suspend the seats stayed down until an operator stopped the unit
+# by hand. This unit fires the hook's start pass from the start
+# side instead, using the same trigger shape as the vendor's
+# nvidia-resume.service (WantedBy + After the sleep services),
+# which the same journal shows firing correctly at wake.
+#
+# The hook unit and script are untouched by this change: this unit
+# only calls the script's existing "start" verb, the same verb its
+# ExecStop runs. The hook's start pass is state-driven (it
+# restarts exactly the seats its stop pass recorded, then consumes
+# the state file; with no state file it logs and does nothing), so
+# the hook unit's own ExecStop remains a harmless fallback that can
+# never double-restart a seat.
+#
+# Ordering:
+#   After= the four sleep services: runnable only after resume.
+#   After=nvidia-uvm-resume.service: the UVM module is reloaded
+#       before any seat restarts, so seats come back onto a loaded
+#       module. This is the contract the suspend side was built
+#       around (unload after seat stop; reload before seat start),
+#       now enforced on the resume side by unit ordering instead of
+#       by stop-order reversal.
+#
+# Install: /etc/systemd/system/gpu-seats-resume.service
+# Script:  /usr/local/sbin/gpu-seats-sleep.sh (the existing hook
+#          script, unmodified)
+[Unit]
+Description=Restart GPU seat services after resume (resume trigger for the seat hook)
+After=systemd-suspend.service systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service nvidia-uvm-resume.service
+Documentation=file:///usr/local/sbin/gpu-seats-sleep.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gpu-seats-sleep.sh start
+# Re-arm (added 2026-12-15, suspend wedge fix): stop the two
+# suspend-side units once the ordered resume work above has run, so
+# they return to inactive and the NEXT sleep.target pull issues
+# them fresh start jobs. They are RemainAfterExit=yes oneshots that
+# nothing else ever stops, so without this they stay active after
+# the first suspend of a boot and every later suspend silently runs
+# with no seat stop and no UVM unload at all (the 2026-12-15 19:16
+# kernel BUG: first suspend after boot was protected, the second
+# was not). Their ExecStop passes are the designed inert fallbacks
+# (hook start pass with the state file already consumed by this
+# unit logs and does nothing; UVM reload with the module already
+# loaded is a no-op), so stopping them here can never double-apply
+# anything. --no-block: re-arming is eventual, not synchronous;
+# nothing in the resume path waits on it.
+ExecStart=/usr/bin/systemctl --no-block stop gpu-seats-sleep.service nvidia-uvm-suspend.service
+TimeoutStartSec=600
+
+[Install]
+WantedBy=systemd-suspend.service
+WantedBy=systemd-hibernate.service
+WantedBy=systemd-hybrid-sleep.service
+WantedBy=systemd-suspend-then-hibernate.service
