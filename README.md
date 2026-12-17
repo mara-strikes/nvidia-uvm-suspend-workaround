@@ -13,6 +13,38 @@ going to sleep either. It just stops, mid-suspend, fans spinning down
 into a kernel that has already corrupted its own lists.
 ```
 
+<details>
+<summary>Full trace, 2026-12-15 reproduction</summary>
+
+Captured from dmesg on the machine that produced it, minutes after the 2026-12-15 19:16 fault, register/stack lines omitted.
+
+```
+[24941.688310] list_add corruption. prev is NULL.
+[24941.688350] ------------[ cut here ]------------
+[24941.688355] kernel BUG at lib/list_debug.c:25!
+[24941.688375] Oops: invalid opcode: 0000 [#1] PREEMPT SMP PTI
+[24941.688395] CPU: 5 UID: 0 PID: 350196 Comm: nvidia-sleep.sh Tainted: P S         OE      6.12.121+deb13-amd64 #1  Debian 6.12.121-1
+[24941.688439] Hardware name: To Be Filled By O.E.M. To Be Filled By O.E.M./Z270 Killer SLI/ac, BIOS P2.30 02/26/2018
+[24941.688455] RIP: 0010:__list_add_valid_or_report.cold+0xc/0x5b
+[24941.688644] Call Trace:
+[24941.688654]  <TASK>
+[24941.688666]  _raw_q_schedule+0x3d/0xa0 [nvidia_uvm]
+[24941.688819]  nv_kthread_q_flush+0x80/0x140 [nvidia_uvm]
+[24941.688960]  ? __pfx__q_flush_function+0x10/0x10 [nvidia_uvm]
+[24941.689103]  uvm_suspend.isra.0+0x94/0x190 [nvidia_uvm]
+[24941.689255]  uvm_suspend_entry+0x7a/0x90 [nvidia_uvm]
+[24941.689406]  nv_uvm_suspend+0x2e/0x50 [nvidia]
+[24941.690991]  nv_set_system_power_state+0x3c7/0x480 [nvidia]
+[24941.692509]  nv_procfs_write_suspend+0xff/0x180 [nvidia]
+[24941.694256]  proc_reg_write+0x57/0xa0
+[24941.694273]  vfs_write+0xf5/0x440
+[24941.694325]  do_syscall_64+0x87/0x1b0
+[24941.694362]  entry_SYSCALL_64_after_hwframe+0x76/0x7e
+[24941.694580]  </TASK>
+```
+
+</details>
+
 If you got here by searching that trace: this is the workaround. We
 run it in production on the box that produced the trace, and it has
 survived the test that kills every naive version of this fix: two
@@ -47,6 +79,14 @@ poison. We take `nvidia_uvm` out before suspend and put it back after
 resume; the desktop session never notices.
 
 ## The fix, in three parts
+
+```
+suspend:  stop pass -> unload + hard gate -> vendor helper -> S3
+                     |
+                     +-> unload fails: suspend aborts, machine stays awake
+
+wake:     resume units -> module reload -> recorded services restart -> re-arm stop
+```
 
 **1. Stop everything that holds the GPU, first.**
 `gpu-seats-sleep.service` + `gpu-seats-sleep.sh`: a sleep hook that
