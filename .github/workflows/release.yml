@@ -1,0 +1,50 @@
+name: release
+
+# Prepared by the releases lane, 2026-12-21. NOT yet adopted.
+# Flow: push a tag matching the VERSION file (CalVer, e.g. v26.12.17.1)
+# -> package install.sh + scripts + systemd units -> DRAFT release.
+# A human reviews and publishes; nothing here publishes on its own.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build a draft release for"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Check tag matches VERSION
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          V="$(cat VERSION)"
+          [ "$TAG" = "v$V" ] || { echo "tag $TAG != VERSION v$V"; exit 1; }
+      - name: Package
+        run: |
+          V="$(cat VERSION)"
+          mkdir -p "nvidia-uvm-suspend-workaround-$V"
+          cp -r install.sh uninstall.sh scripts systemd config README.md LICENSE VERSION \
+            "nvidia-uvm-suspend-workaround-$V/"
+          tar -czf "nvidia-uvm-suspend-workaround-$V.tar.gz" \
+            "nvidia-uvm-suspend-workaround-$V"
+          sha256sum "nvidia-uvm-suspend-workaround-$V.tar.gz" > checksums.txt
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          gh release create "$TAG" --draft --title "$TAG" --generate-notes \
+            nvidia-uvm-suspend-workaround-*.tar.gz checksums.txt || \
+          gh release upload "$TAG" \
+            nvidia-uvm-suspend-workaround-*.tar.gz checksums.txt --clobber
